@@ -42,6 +42,28 @@ class VehicleConfig:
     aabb_z_offset_m: float = 0.0
 
 
+def get_ds_rig_to_aabb_center_transform(vehicle_config: VehicleConfig) -> Pose:
+    """Transforms the ego pose from the DS rig to the center of the AABB.
+
+    The center of the DS rig is the mid bottom rear bbox edge.
+    The center of the AABB is the center of the AABB.
+    """
+    # apply offsets to get to mid bottom rear bbox edge + mid bottom rear bbox edge to bbox center
+    ds_rig_to_aabb_center = np.array(
+        [
+            vehicle_config.aabb_x_offset_m + vehicle_config.aabb_x_m / 2,
+            vehicle_config.aabb_y_offset_m,
+            vehicle_config.aabb_z_offset_m + vehicle_config.aabb_z_m / 2,
+        ],
+        dtype=np.float32,
+    )
+
+    return Pose(
+        ds_rig_to_aabb_center,
+        np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+    )
+
+
 @dataclass
 class AABB:
     """

@@ -27,7 +27,13 @@ from alpasim_runtime.nav_route import NavRouteLibrary, RouteNavigator
 from alpasim_runtime.services.renderer import RendererService
 from alpasim_runtime.services.sensorsim_service import ImageFormat
 from alpasim_utils.geometry import Pose, Trajectory, trajectory_from_grpc
-from alpasim_utils.scenario import AABB, Rig, TrafficObject, TrafficObjects
+from alpasim_utils.scenario import (
+    AABB,
+    Rig,
+    TrafficObject,
+    TrafficObjects,
+    get_ds_rig_to_aabb_center_transform,
+)
 from alpasim_utils.scene_data_source import SceneDataSource
 from alpasim_utils.scene_timing import derive_clip_start_offset_us
 from alpasim_utils.types import T0_AUTO, Scene, scene_to_proto
@@ -45,28 +51,6 @@ class RolloutTiming:
     end_timestamp_us: int
     n_sim_steps: int
     first_camera_frame_ranges_us: dict[str, range]
-
-
-def get_ds_rig_to_aabb_center_transform(vehicle_config: VehicleConfig) -> Pose:
-    """Transforms the ego pose from the DS rig to the center of the AABB.
-
-    The center of the DS rig is the mid bottom rear bbox edge.
-    The center of the AABB is the center of the AABB.
-    """
-    # apply offsets to get to mid bottom rear bbox edge + mid bottom rear bbox edge to bbox center
-    ds_rig_to_aabb_center = np.array(
-        [
-            vehicle_config.aabb_x_offset_m + vehicle_config.aabb_x_m / 2,
-            vehicle_config.aabb_y_offset_m,
-            vehicle_config.aabb_z_offset_m + vehicle_config.aabb_z_m / 2,
-        ],
-        dtype=np.float32,
-    )
-
-    return Pose(
-        ds_rig_to_aabb_center,
-        np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
-    )
 
 
 def _synchronized_first_camera_frame_ranges(
