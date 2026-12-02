@@ -15,6 +15,7 @@ dependencies = [
   "scipy",
   "aiofiles",
   "csaps",
+  "fsspec",
   "imageio[ffmpeg]",
   "omegaconf",
   "pandas",

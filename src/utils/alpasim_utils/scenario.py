@@ -218,7 +218,9 @@ class Rig:
         Loads all rig trajectories saved in a `rig_trajectories.json` file created by NRE
         """
         rig_json = json.loads(json_str)
-        world_to_nre = np.array(rig_json["world_to_nre"]["matrix"])
+        world_to_nre = np.array(
+            (rig_json.get("world_to_nurec") or rig_json["world_to_nre"])["matrix"]
+        )
 
         camera_calibrations = rig_json["camera_calibrations"]
         unique_camera_id_to_camera_id = {
@@ -331,6 +333,27 @@ class TrafficObject:
         return replace(self, trajectory=self.trajectory.clip(start_us, end_us))
 
 
+def _trajectory_from_signed_timestamps(
+    timestamps_us: np.ndarray, poses: list[Pose]
+) -> Trajectory:
+    if len(timestamps_us) == 0:
+        return Trajectory.create_empty()
+    min_ts = int(timestamps_us.min())
+    if min_ts >= 0:
+        return Trajectory.from_poses(timestamps_us.astype(np.uint64), poses)
+    max_ts = int(timestamps_us.max())
+    if max_ts < 0:
+        return Trajectory.create_empty()
+    offset = -min_ts
+    shifted = Trajectory.from_poses((timestamps_us + offset).astype(np.uint64), poses)
+    clipped = shifted.clip(offset, max_ts + offset + 1)
+    return Trajectory(
+        clipped.timestamps_us - np.uint64(offset),
+        clipped.positions,
+        clipped.quaternions,
+    )
+
+
 class TrafficObjects(dict[str, TrafficObject]):
     @classmethod
     def load_from_json(cls, json_str: str, smooth=True) -> dict[str, Self]:
@@ -365,7 +388,7 @@ class TrafficObjects(dict[str, TrafficObject]):
                     "CONTROLLABLE" not in track_flag
                 )  # there can be multiple flags set
 
-                timestamps_us_arr = np.array(timestamps_us, dtype=np.uint64)
+                timestamps_us_arr = np.array(timestamps_us, dtype=np.int64)
 
                 if smooth:
                     css = csaps.CubicSmoothingSpline(
@@ -388,9 +411,8 @@ class TrafficObjects(dict[str, TrafficObject]):
                     for i in range(len(timestamps_us_arr))
                 ]
 
-                trajectory = Trajectory.from_poses(
-                    timestamps=timestamps_us_arr,
-                    poses=poses_list,
+                trajectory = _trajectory_from_signed_timestamps(
+                    timestamps_us_arr, poses_list
                 )
 
                 trajectories[track_id] = TrafficObject(

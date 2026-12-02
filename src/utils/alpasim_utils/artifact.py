@@ -9,8 +9,11 @@ import os
 import tempfile
 import threading
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
+import fsspec
 import numpy as np
 import yaml
 from alpasim_utils.ply_io import load_mesh_vf
@@ -80,6 +83,11 @@ class Artifact(SceneDataSource):
     def __post_init__(self) -> None:
         assert self.source.endswith(".usdz")
 
+    @contextmanager
+    def _open_zip(self) -> Iterator[zipfile.ZipFile]:
+        with fsspec.open(self.source, "rb") as f, zipfile.ZipFile(f, "r") as zip_file:
+            yield zip_file
+
     def __getstate__(self) -> dict:
         """Return state for pickling, excluding the non-picklable lock."""
         state = self.__dict__.copy()
@@ -146,7 +154,7 @@ class Artifact(SceneDataSource):
     @property
     def metadata(self) -> Metadata:
         if self._metadata is None:
-            with zipfile.ZipFile(self.source, "r") as zip_file:
+            with self._open_zip() as zip_file:
                 self._metadata = Metadata.from_dict(
                     yaml.safe_load(zip_file.open("metadata.yaml"))
                 )
@@ -156,7 +164,7 @@ class Artifact(SceneDataSource):
     @property
     def rig(self) -> Rig:
         if self._rig is None:
-            with zipfile.ZipFile(self.source, "r") as zip_file:
+            with self._open_zip() as zip_file:
                 json_str = zip_file.open("rig_trajectories.json").read().decode("utf-8")
                 (self._rig,) = Rig.load_from_json(json_str)  # for now there's only one
 
@@ -165,7 +173,7 @@ class Artifact(SceneDataSource):
     @property
     def traffic_objects(self) -> TrafficObjects:
         if self._traffic_objects is None:
-            with zipfile.ZipFile(self.source, "r") as zip_file:
+            with self._open_zip() as zip_file:
                 json_str = zip_file.open("sequence_tracks.json").read().decode("utf-8")
                 sequence_id_to_traffic_objects = TrafficObjects.load_from_json(
                     json_str, smooth=self._smooth_trajectories
@@ -217,7 +225,7 @@ class Artifact(SceneDataSource):
 
             vector_map = None
             map_directory = None
-            with zipfile.ZipFile(self.source, "r") as zip_file:
+            with self._open_zip() as zip_file:
                 for candidate in ("map_data", "clipgt", "fastmap"):
                     vector_map = self._load_parquet_map(zip_file, candidate)
                     if vector_map is not None:
@@ -386,7 +394,7 @@ class Artifact(SceneDataSource):
         """Align FastMap geometry with the artifact's ground mesh."""
         assert self._map is not None
         logger.info("Snapping FastMap geometry to the ground mesh...")
-        with zipfile.ZipFile(self.source, "r") as zip_file:
+        with self._open_zip() as zip_file:
             mesh_bytes = zip_file.read("mesh_ground.ply")
         vertices, _ = load_mesh_vf(mesh_bytes)
         snap_vector_map_to_ground(self._map, vertices)
@@ -406,7 +414,7 @@ class Artifact(SceneDataSource):
     @property
     def mesh_ply(self) -> bytes:
         if self._mesh_ply is None:
-            with zipfile.ZipFile(self.source, "r") as zip_file:
+            with self._open_zip() as zip_file:
                 self._mesh_ply = (
                     zip_file.open("mesh.ply", "r").read()
                     if not self.use_ground_mesh
