@@ -15,11 +15,14 @@ from dataclasses import dataclass, field
 
 import fsspec
 import numpy as np
+import pandas as pd
 import yaml
 from alpasim_utils.ply_io import load_mesh_vf
 from alpasim_utils.scenario import Rig, TrafficObjects
 from alpasim_utils.scene_data_source import SceneDataSource
 from alpasim_utils.scene_metadata import Metadata
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
 
 logger = logging.getLogger(__name__)
 
@@ -298,10 +301,104 @@ class Artifact(SceneDataSource):
                 if not vector_map.elements.get(MapElementType.ROAD_LANE):
                     logger.warning("Could not load map from %s: no road lanes", prefix)
                     return None
+                self._align_parquet_map_to_rig(vector_map, map_root)
                 return vector_map
         except (FileNotFoundError, ValueError, AttributeError) as e:
             logger.warning("Could not load map from %s: %s", prefix, e)
             return None
+
+    def _align_parquet_map_to_rig(self, vector_map: VectorMap, map_root: str) -> None:
+        ego_path = os.path.join(map_root, "egomotion_estimate.parquet")
+        if not os.path.exists(ego_path):
+            return
+
+        df_ego = pd.read_parquet(ego_path)
+        if df_ego.empty:
+            return
+
+        t_ego = np.array([k["timestamp_micros"] for k in df_ego["key"]], dtype=np.int64)
+        p_ego = np.array(
+            [
+                [d["location"]["x"], d["location"]["y"], d["location"]["z"]]
+                for d in df_ego["egomotion_estimate"]
+            ],
+            dtype=np.float64,
+        )
+        q_ego = np.array(
+            [
+                [
+                    d["orientation"]["x"],
+                    d["orientation"]["y"],
+                    d["orientation"]["z"],
+                    d["orientation"]["w"],
+                ]
+                for d in df_ego["egomotion_estimate"]
+            ],
+            dtype=np.float64,
+        )
+
+        rig_traj = self.rig.trajectory
+        ts_rig = rig_traj.timestamps_us.astype(np.int64)
+        if len(ts_rig) == 0:
+            return
+        if t_ego[-1] < ts_rig[0] or t_ego[0] > ts_rig[-1]:
+            t_ego = t_ego - t_ego[0] + ts_rig[0]
+
+        mask = (t_ego >= ts_rig[0]) & (t_ego <= ts_rig[-1])
+        if not np.any(mask):
+            return
+        t_ego, p_ego, q_ego = t_ego[mask], p_ego[mask], q_ego[mask]
+        interp = rig_traj.interpolate(t_ego.astype(np.uint64))
+        p_rig = interp.positions.astype(np.float64)
+        if float(np.linalg.norm(p_ego - p_rig, axis=1).max()) < 1e-2:
+            return
+
+        r_ego = Rotation.from_quat(q_ego).as_matrix()
+        r_rig = interp.rotation_matrices().astype(np.float64)
+        r_rel = r_rig @ np.transpose(r_ego, (0, 2, 1))
+        dyaw = np.arctan2(r_rel[:, 1, 0], r_rel[:, 0, 0])
+        tree = cKDTree(p_ego)
+
+        min_xyz = np.full(3, np.inf)
+        max_xyz = np.full(3, -np.inf)
+
+        def warp(pts: np.ndarray) -> np.ndarray:
+            arr = np.asarray(pts, dtype=np.float64)
+            if arr.shape[0] == 0:
+                return pts
+            _, idx = tree.query(arr[:, :3])
+            xyz = p_rig[idx] + np.einsum(
+                "nij,nj->ni", r_rel[idx], arr[:, :3] - p_ego[idx]
+            )
+            min_xyz[:] = np.minimum(min_xyz, xyz.min(axis=0))
+            max_xyz[:] = np.maximum(max_xyz, xyz.max(axis=0))
+            out = arr.copy()
+            out[:, :3] = xyz
+            if out.shape[1] >= 4:
+                out[:, 3] = arr[:, 3] + dyaw[idx]
+            return out.astype(pts.dtype, copy=False)
+
+        for elem in vector_map.iter_elems():
+            for attr in (
+                "center",
+                "left_edge",
+                "right_edge",
+                "polyline",
+                "polygon",
+                "exterior_polygon",
+            ):
+                pl = getattr(elem, attr, None)
+                if pl is not None:
+                    pl.points = warp(pl.points)
+            for hole in getattr(elem, "interior_holes", ()):
+                hole.points = warp(hole.points)
+            pos = getattr(elem, "position", None)
+            if pos is not None:
+                elem.position = warp(np.asarray(pos)[None])[0]
+
+        if vector_map.extent is not None and np.all(np.isfinite(min_xyz)):
+            vector_map.extent[:3] = min_xyz
+            vector_map.extent[3:6] = max_xyz
 
     def _load_xodr_map(self, zip_file: zipfile.ZipFile) -> VectorMap | None:
         """Load map from XODR file.
